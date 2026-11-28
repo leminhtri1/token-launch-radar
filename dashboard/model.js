@@ -55,12 +55,8 @@ const GENERIC = 'the liquid staked wrapped staking finance protocol network capi
 function stem(n) { return n.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 3 && GENERIC.indexOf(w) < 0)[0] || null; }
 const tok = (p) => p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null;
 const trades = (p) => p.gecko_id !== null && p.mcap_usd > 0 && p.tvl_usd > 0;
-/**
- * all = the snapshot's protocols. Watchlist: ranked. A recorded token: a priced peer when it trades with a cap
- * and is not a CEX, bridge, staking wrapper or versioned product. No token: out when an exchange, bridge or
- * staking/wrapping product (the house rule's own tests); ranked "related" when its distinctive name word is a
- * token's; ranked "early" otherwise.
- */
+/** Watchlist: ranked. Token: priced peer when it trades and is no CEX, wrapper or version. No token: out by the house
+ * rule's own tests (exchange, bridge, staking, wrapped), else ranked ("related" when its name word is a token's). */
 function ledger(all, watch) {
   const stems = {}, rel = {};
   all.forEach((p) => { const s = tok(p) && stem(p.name); if (s && !stems[s]) stems[s] = p; });

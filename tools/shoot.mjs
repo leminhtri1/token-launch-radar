@@ -1,7 +1,8 @@
 // Capture the three dossier screenshots from a built output dir with headless Chrome.
 //   node tools/shoot.mjs --out out [--chrome <path>]
 // Writes 1-board.png, 2-detail.png, 3-filtered.png to --dest (default: screenshots/ in this repository).
-//   --size 1440,1440 (window), --detail <hash>, --filter <hash>
+//   --size 1440,1440 (window), --detail <hash>, --filter <hash>; each shot then goes through
+//   tools/pngopt.mjs --quantize (256 colours, flat fills kept exact) unless --lossless is given.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
@@ -30,6 +31,8 @@ for (const [file, hash] of VIEWS) {
     '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1', `--user-data-dir=${profile}`,
     `--window-size=${size}`, '--virtual-time-budget=5000', `--screenshot=${target}`, `${page}#${hash}`,
   ], { stdio: 'ignore' });
-  process.stdout.write(`${file}  #${hash}  ${statSync(target).size} bytes\n`);
+  const raw = statSync(target).size;
+  if (!argv.includes('--lossless')) execFileSync(process.execPath, [join(root, 'tools', 'pngopt.mjs'), '--quantize', target], { stdio: 'ignore' });
+  process.stdout.write(`${file}  #${hash}  ${raw} -> ${statSync(target).size} bytes\n`);
 }
 try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 }); } catch { /* Chrome may still hold its cache; the folder is git-ignored */ }

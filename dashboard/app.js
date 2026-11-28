@@ -1,7 +1,5 @@
-// Token Launch Radar, the page. Reads window.RADAR (data.js: the snapshot's 758 protocols, each ranked row's
-// plan and the board's figures) and REFITS everything in the browser with model.js, the file main.ts ran:
-// ledger, value and odds fits, both ladders, band coverage, every row and verdict. The chips compare the refit
-// with board.json. Views come from the hash: the board, #view=trading, #view=assume and one protocol (#p=slug).
+// Token Launch Radar page: REFITS everything from data.js (the snapshot's protocols, plans, board figures) with
+// model.js, the file main.ts ran; the chips compare the refit with board.json. Views: board, trading, assume, #p=slug.
 (function () {
 'use strict';
 const D = window.RADAR, M = window.RadarModel, app = document.getElementById('app');
@@ -87,8 +85,8 @@ function evidence() {
   return '<section class="panel pad"><h3>Out-of-sample evidence <small>every term is scored on tokens its fit never saw: leave-one-out, and walk-forward (fit on tokens listed earlier, score the ' + C.n_wf + ' listed later)</small></h3><div class="evg">' +
     '<div><h4>Value if a token launches · typical miss, ' + R.peers.length + ' traded tokens</h4>' + tbl(['term, added in order', 'LOO', 'walk-fwd', 'without it', ''], vt, 'ev') + '<p>Typical miss = e^median|log(cap ÷ fitted)|. γ and δ sit under stated priors; the data alone gives ' + sg(R.data.beta[3]) + ' and ' + sg(R.data.beta[4]) + '.</p></div>' +
     '<div><h4>Token odds · Brier score, ' + R.pop.length + ' protocols</h4>' + tbl(['term, added in order', '5-fold', 'walk-fwd', ''], ot, 'ev') + '<p>Odds = how often a protocol like this records a token (ridge logistic, λ ' + R.best.lambda + ' by 5-fold log loss), not a launch forecast. Called right: ' + od(O[0].wf_right) + ' → ' + od(OF.wf_right) + ' walk-forward.</p></div>' +
-    '<div><h4>Is the printed range honest?</h4>' + tbl(['share of real caps', 'LOO', 'walk-fwd'], ht, 'ev') + '<p>Bands are the held-out residuals’ quantiles: P25–P75 ' + xf(Math.exp(R.band[0])) + '–' + xf(Math.exp(R.band[1])) + ', P10–P90 ' + xf(Math.exp(R.band[2])) + '–' + xf(Math.exp(R.band[3])) + ' of the fit. Leave-one-out scores each token against the others’ band.</p></div>' +
-    '<div><h4>Coefficients · prior, data, posterior</h4>' + tbl(['term', 'prior', 'data', 'posterior'], cf('a base', 0) + cf('b size', 1) + cf('c reach', 2) + cf('γ momentum', 3, P[0]) + cf('δ track', 4, P[1])) +
+    '<div><h4>Is the printed range honest?</h4>' + tbl(['share of real caps', 'LOO', 'walk-fwd'], ht, 'ev') + '<p>Bands are the held-out residuals’ quantiles: P25–P75 ' + xf(Math.exp(R.band[0])) + '–' + xf(Math.exp(R.band[1])) + ', P10–P90 ' + xf(Math.exp(R.band[2])) + '–' + xf(Math.exp(R.band[3])) + ' of the fit; leave-one-out scores each token on the others’ band.</p></div>' +
+    '<div><h4>Coefficients · prior, data, posterior</h4>' + tbl(['term', 'prior', 'data', 'posterior'], cf('a base', 0) + cf('b size', 1) + cf('c reach', 2) + cf('γ momentum', 3, P[0]) + cf('δ track', 4, P[1]), 'ev') +
     '<p>γ0: 4 more weeks of +20% at the fitted elasticity ' + V.e.toFixed(2) + '. δ0: a 3-year record lifts peer odds of a token from ' + od(R.track.p0) + ' to ' + od(R.track.p3) + '. Prior sd = half the mean.</p></div></div></section>';
 }
 
@@ -138,7 +136,7 @@ function body() {
   let sum = 0;
   list.forEach((r) => { sum += r.v; });
   document.getElementById('rows').innerHTML = list.length ? list.map(rowHtml).join('') : '<tr><td colspan="9" class="empty">No protocol matches these filters.</td></tr>';
-  const f = [S.vd !== 'all' && S.vd + ' verdict', S.lane !== 'all' && LANE[S.lane] + ' lane', S.cat, S.chain, S.q && '“' + esc(S.q) + '”'].filter(Boolean);
+  const f = [S.vd !== 'all' && S.vd + ' verdict', S.lane !== 'all' && LANE[S.lane] + ' lane', S.cat, S.chain, S.q && '“' + esc(S.q) + '”', (S.dep || S.wk || S.sh !== DEF.sh) && 'scenario ' + (S.dep ? usd(S.dep) : 'plan size') + ', ' + S.sh + '% share, ' + (S.wk ? S.wk + ' wk' : 'plan weeks')].filter(Boolean);
   document.getElementById('note').innerHTML = (f.length ? 'Filtered to <b>' + f.map(esc).join(' · ') + '</b> · ' : '') + 'sorted by <b>' + name + (S.dir > 0 ? ', low to high' : ', high to low') + '</b> · <b>' + list.length + '</b> of ' + N + ' rows · ' + usd(sum) + ' implied';
 }
 function bind() {
@@ -173,7 +171,7 @@ const bindTabs = () => app.querySelectorAll('.tabs button').forEach((b) => b.add
 // == tokens that trade: the value fit's own test set
 function trading() {
   const list = R.peers.map((p, i) => ({ p, e: VF.ea[i] })).sort((a, b) => b.p.mcap - a.p.mcap);
-  app.innerHTML = '<section class="panel">' + tabs() + '<p class="lead">Not ranked: these tokens trade, so they price the multiple. The held-out column is what the model gave each one with that token left out of the fit.</p>' +
+  app.innerHTML = '<section class="panel">' + tabs() + '<p class="lead">Not ranked: these tokens trade and price the multiple. Held-out = the model’s multiple for each with that token left out of the fit.</p>' +
     '<table class="board"><thead><tr><th>Protocol</th><th>Category</th><th class="n">TVL</th><th class="n">Market cap</th><th class="n">cap / TVL</th><th class="n">held-out model</th><th class="n">miss</th></tr></thead><tbody>' +
     list.map(({ p, e }) => '<tr><td><span class="pname">' + esc(p.name) + '</span><span class="tag peer">' + esc(p.sym || 'token') + '</span></td><td>' + esc(p.cat) + '</td><td class="n">' + usd(p.tvl) + '</td><td class="n">' + usd(p.mcap) + '</td><td class="n">' + xf(p.mcap / p.tvl, 3) + '</td><td class="n">' + xf(Math.exp(M.lm(p) - e), 3) + '</td><td class="n ' + (Math.abs(e) <= Math.log(3) ? 'up' : 'down') + '">' + xf(Math.exp(Math.abs(e)), 1) + '</td></tr>').join('') + '</tbody></table></section>';
   bindTabs();
