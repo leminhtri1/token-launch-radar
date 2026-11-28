@@ -1,15 +1,15 @@
-// Token launch radar: the universe, the farm-plan generator and the glue to the fitted model.
+// Token launch radar: the farm-plan generator and the glue to the fitted model.
 //
-// One sealed snapshot in, one ranked board out. The fitting itself lives in dashboard/model.js, a plain
-// script that this file imports and that the page runs again in the browser, so the board and the page
-// share one implementation:
-//   1. Value. implied value = TVL x fitted multiple x momentum(7d) x track(days with no token). The
-//      multiple is fitted on the snapshot's trading tokens (ln TVL, ln chains, empirical-Bayes family and
-//      category effects); momentum and track are fitted in the same regression under stated priors.
-//   2. Odds. A penalised logistic on every non-CEX protocol: how often one like this records a token.
-//   3. Plan. Each row gets a farm plan from its category, its cheapest sensible chain (the GAS table
-//      below, an assumption in US dollars per transaction), its TVL (capital) and its age (window).
-//   4. Verdict. dashboard/model.js econ(): plan cost + opportunity cost vs odds x airdrop share.
+// One sealed snapshot in, one ranked board out. The ledger, the fits, their held-out ladders and the farm
+// math live in dashboard/model.js, a plain script that this file imports and that the page runs again in
+// the browser, so the board and the page share one implementation:
+//   1. Ledger. Every snapshot protocol lands in one group: ranked (watchlist, early, related token), a priced
+//      peer, a token with no usable cap, or out (exchange, bridge, liquid staking, wrapped or versioned).
+//   2. Value. implied value = TVL x fitted multiple x momentum(7d) x track(days with no token).
+//   3. Odds. A ridge logistic on every non-CEX protocol: how often one like this records a token.
+//   4. Plan. Each ranked row gets a plan from its category, its cheapest sensible chain (the GAS table below,
+//      an assumption in US dollars per transaction), its TVL (deposit) and its age (window), setup to records.
+//   5. Verdict. model.js econ(): value x drop share x deposit/(TVL + deposit) x odds - fees, vs a 4% T-bill.
 // No protocol name is special-cased anywhere: the same functions score every row.
 import '../dashboard/model.js';
 
@@ -48,11 +48,6 @@ export const FAMILIES: Record<string, string[]> = {
   'Stables & RWA': ['RWA', 'Stablecoin Issuer', 'Stablecoin Wrapper', 'Dual-Token Stablecoin', 'Algo-Stables', 'Reserve Currency', 'CeDeFi', 'Payments', 'Crypto Card Issuer'],
   'Chains & infra': ['Chain', 'Bridge', 'Cross Chain Bridge', 'Canonical Bridge', 'Privacy', 'Restaking', 'Collateral Markets', 'Staking Pool', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'Anchor BTC', 'Decentralized BTC', 'AI Agents', 'Decentralized AI', 'DOR', 'Insurance'],
 };
-const FAMILY_OF = new Map<string, string>();
-for (const [fam, cats] of Object.entries(FAMILIES)) for (const c of cats) FAMILY_OF.set(c, fam);
-export function familyOf(category: string | null): string {
-  return (category !== null && FAMILY_OF.get(category)) || 'Other';
-}
 
 /**
  * ASSUMPTION, not snapshot data: [US dollars for one ordinary DeFi transaction (approve, deposit, swap),
@@ -84,163 +79,27 @@ export const GAS_DEFAULT: [number, number] = [0.1, 2];
 
 // ------------------------------------------------------------------ helpers
 
-const r4 = (n: number): number => Math.round(n * 1e4) / 1e4;
+const r2 = (n: number): number => Math.round(n * 100) / 100;
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Whole days from listed_at to as_of (dashboard/model.js ageDays, so the page counts the same). */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
   return RM.ageDays(asOf, listedAt);
 }
-
-/** Median of numbers (mean of the middle two for an even count). */
 export function median(xs: number[]): number {
   return RM.median(xs);
 }
-
 export function recordsToken(p: SnapshotProtocol): boolean {
   return p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null;
 }
-
-// ------------------------------------------------------------------ model inputs
-
-/** One protocol as dashboard/model.js reads it. data.js carries the same arrays in the same order. */
-export interface ModelInput {
-  slug: string;
-  cat: string;
-  fam: string;
-  tvl: number;
-  mcap: number | null;
-  c7: number | null;
-  age: number | null;
-  nch: number;
+export function familyOf(category: string | null): string {
+  return (category !== null && FAMILY_OF[category]) || 'Other';
 }
-export function modelInput(s: Snapshot, p: SnapshotProtocol): ModelInput {
-  return { slug: p.slug, cat: p.category ?? 'Uncategorised', fam: familyOf(p.category), tvl: p.tvl_usd, mcap: p.mcap_usd, c7: p.change_7d, age: ageDays(s.as_of, p.listed_at), nch: p.chains.length };
-}
-
-/** A name ending in a version marker ("Aave V2", "X 2.0"): the house watchlist rule's own test. */
-const VERSION = /\s(v\d+(\.\d+)?|\d+\.\d+)$/i;
-
-/** Why a protocol whose token trades is kept out of the value fit, or null when it is a peer. */
-export function peerSkip(p: SnapshotProtocol): string | null {
-  if (p.category === 'CEX') return 'centralised exchange';
-  if (WRAP_CATEGORIES.has(p.category ?? '')) return 'wrapped, staked or bridged product: its cap is the parent token\'s';
-  if (VERSION.test(p.name)) return 'versioned product: its cap is the parent token\'s';
-  return null;
-}
-
-/** Protocols whose token trades, with a market cap and TVL. */
-export function tradingOf(s: Snapshot): SnapshotProtocol[] {
-  return s.protocols.filter((p) => p.gecko_id !== null && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
-}
-
-/**
- * The value fit's peers: the trading protocols the house watchlist rule would keep, so the fit learns
- * from the same kind of protocol the board ranks (no CEX, no wrapped, staked, bridged or versioned product).
- */
-export function peersOf(s: Snapshot): SnapshotProtocol[] {
-  return tradingOf(s).filter((p) => peerSkip(p) === null);
-}
-
-/** The odds fit's population: every protocol but the CEXes, labelled by whether it records a token. */
-export function populationOf(s: Snapshot): SnapshotProtocol[] {
-  return s.protocols.filter((p) => p.category !== 'CEX');
-}
-
-
-// ------------------------------------------------------------------ the universe
-
-const EXCHANGE_PREFIX = /^(binance|coinbase|bybit|kraken|bitget|okx|bitfinex|gemini)\b/i;
-const WRAP_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC']);
-const WRAP_WORD = /\b(wrapped|staked|staking)\b/i;
-const GENERIC = new Set('the liquid staked wrapped staking finance protocol network capital bridge defi dao labs money yield vault vaults crypto pool lending dex swap exchange markets market btc eth sol usd stable'.split(' '));
-
-/** A name's first distinctive word: "Gate SOL" -> "gate". Generic words are skipped. */
-export function stemOf(name: string): string | null {
-  const words = name.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 3 && !GENERIC.has(w));
-  return words[0] ?? null;
-}
+const FAMILY_OF: Record<string, string> = {};
+for (const [fam, cats] of Object.entries(FAMILIES)) for (const c of cats) FAMILY_OF[c] = fam;
 
 export type Lane = 'watchlist' | 'early' | 'related';
-
-export interface Universe {
-  ranked: { p: SnapshotProtocol; lane: Lane; related: string | null }[];
-  excluded: { reason: string; count: number; examples: string[] }[];
-}
-
-/**
- * Which protocols the board ranks. A protocol that records no token is a candidate; the watchlist is
- * always in; a CEX, an exchange-branded product or a wrapped/staked/bridged product is left out (its
- * value is the asset it wraps, which already trades); a candidate whose distinctive name word matches a
- * protocol that records a token is kept but flagged "related token trades" and haircut.
- */
-export function universe(s: Snapshot): Universe {
-  const watch = new Set(s.watchlist);
-  const tokenStems = new Map<string, SnapshotProtocol>();
-  for (const p of s.protocols) {
-    if (!recordsToken(p)) continue;
-    const st = stemOf(p.name);
-    if (st !== null && !tokenStems.has(st)) tokenStems.set(st, p);
-  }
-  const ranked: Universe['ranked'] = [];
-  const ex = new Map<string, string[]>();
-  const drop = (why: string, p: SnapshotProtocol): void => {
-    if (!ex.has(why)) ex.set(why, []);
-    ex.get(why)!.push(p.name);
-  };
-  for (const p of s.protocols) {
-    if (watch.has(p.slug)) {
-      ranked.push({ p, lane: 'watchlist', related: null });
-      continue;
-    }
-    if (recordsToken(p)) continue;
-    if (p.category === 'CEX') drop('centralised exchange', p);
-    else if (EXCHANGE_PREFIX.test(p.name)) drop('exchange-branded product', p);
-    else if (WRAP_CATEGORIES.has(p.category ?? '') || WRAP_WORD.test(p.name)) drop('wrapped, staked or bridged asset', p);
-    else {
-      const st = stemOf(p.name);
-      const parent = st === null ? undefined : tokenStems.get(st);
-      if (parent !== undefined) {
-        const tick = parent.symbol ?? parent.gecko_id ?? 'its token';
-        ranked.push({ p, lane: 'related', related: `shares the name "${p.name.split(' ')[0]}" with ${parent.name}, whose token ${tick} already trades` });
-      } else ranked.push({ p, lane: 'early', related: null });
-    }
-  }
-  const excluded = [...ex.entries()].map(([reason, names]) => ({ reason, count: names.length, examples: names.slice(0, 4) })).sort((a, b) => b.count - a.count || cmp(a.reason, b.reason));
-  return { ranked, excluded };
-}
-
-// ------------------------------------------------------------------ farm plans
-
-export interface PlanStep {
-  /** Short label for the page. */
-  step: string;
-  /** What to do, concretely. */
-  action: string;
-  /** Capital put to work in this step, USD. */
-  capital: number;
-  /** Gas and fees this step burns, USD. */
-  fees: number;
-  /** On-chain transactions this step sends. */
-  txs: number;
-  /** Hands-on minutes. */
-  minutes: number;
-  /** Elapsed span, as words. */
-  span: string;
-}
-
-export interface Plan {
-  chain: string;
-  gas_per_tx: number;
-  capital: number;
-  fees_total: number;
-  hands_on_minutes: number;
-  weeks: number;
-  txs: number;
-  /** The same plan's gas and fees on each of the protocol's chains with a known gas cost. */
-  per_chain: { chain: string; gas: number; total: number }[];
-  steps: PlanStep[];
-}
+const RANKED = new Set(['watchlist', 'early', 'related']);
 
 /** Dollars as text, with thousands grouped by hand (no locale data, so every run spells it the same). */
 const money = (n: number): string => (n >= 100 ? `$${String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ',')}` : n >= 1 ? `$${n.toFixed(2).replace(/\.00$/, '')}` : `$${n.toFixed(2)}`);
@@ -329,11 +188,11 @@ function actionFor(p: SnapshotProtocol, chain: string, capital: number): [string
   }
 }
 
-/** Capital size: enough that gas stays under about 1% of it, scaled to the protocol's own depth. */
+/** Plan size: about 0.02% of the protocol's TVL, on a fixed ladder from $1,000 to $25,000. */
 function capitalFor(p: SnapshotProtocol, gas: number): number {
-  let cap = p.tvl_usd >= 1_000_000_000 ? 2_000 : p.tvl_usd >= 200_000_000 ? 1_500 : p.tvl_usd >= 50_000_000 ? 1_000 : p.tvl_usd >= 15_000_000 ? 500 : 250;
-  if (gas >= 1) cap = Math.max(cap, 2_500);
-  return cap;
+  const t = p.tvl_usd;
+  const cap = t >= 125e6 ? 25_000 : t >= 50e6 ? 10_000 : t >= 25e6 ? 5_000 : t >= 12.5e6 ? 2_500 : 1_000;
+  return gas >= 1 ? Math.max(cap, 5_000) : cap;
 }
 
 /** Holding window in weeks: a young protocol's points season has further to run. */
@@ -344,24 +203,60 @@ function weeksFor(age: number | null): number {
   return 6;
 }
 
-export function buildPlan(p: SnapshotProtocol, age: number | null, lane: Lane): Plan {
+export interface PlanStep {
+  step: string;
+  action: string;
+  capital: number;
+  fees: number;
+  txs: number;
+  minutes: number;
+  span: string;
+}
+export interface Plan {
+  chain: string;
+  gas_per_tx: number;
+  capital: number;
+  fees_total: number;
+  hands_on_minutes: number;
+  weeks: number;
+  txs: number;
+  /** Gas and fees, and hands-on minutes, that each extra week of holding adds (the page's horizon slider). */
+  wk_fees: number;
+  wk_min: number;
+  /** Exit when TVL prints below this: today's TVL after the snapshot's 5th-percentile week. */
+  exit_tvl: number;
+  exit_pct: number;
+  steps: PlanStep[];
+}
+
+/** Hands-on minutes a week: the weekly touch, the weekly check and the ledger line. */
+const WEEKLY_MIN = { repeat: 10, watch: 5, record: 2 };
+
+/**
+ * One protocol's farm plan, setup to record-keeping: every step carries its capital, gas and fees, transactions,
+ * hands-on minutes and when it happens. exitPct is the snapshot's 5th-percentile 7-day TVL change (negative).
+ */
+export function buildPlan(p: SnapshotProtocol, age: number | null, lane: Lane, exitPct: number): Plan {
   const { chain, gas, fund, alt } = chainFor(p);
   const capital = capitalFor(p, gas);
   const weeks = weeksFor(age);
   const [action, txs, track] = actionFor(p, chain, capital);
   const weeklyFee = WEEKLY_TRADING_FEE[p.category ?? ''] ?? 0;
   const mom = p.change_7d;
+  const exitTvl = Math.round(p.tvl_usd * (1 + exitPct / 100));
   const steps: PlanStep[] = [];
+  steps.push({ step: 'Setup', action: `Create a wallet used only for this farm (a fresh browser profile or a hardware-backed account) and write its recovery phrase on paper, so this farm's history stays on one address.`, capital: 0, fees: 0, txs: 0, minutes: 10, span: 'day 0' });
+  steps.push({ step: 'Verify', action: `Open ${p.name} only from its DefiLlama listing or its official docs, bookmark the app, and match the contract addresses its docs publish. ${p.name} records no token in the snapshot; check that no ticker has appeared since, and never approve from a link sent in a message.`, capital: 0, fees: 0, txs: 0, minutes: 10, span: 'day 0' });
   steps.push({
     step: 'Fund',
-    action: `Use a fresh wallet that holds only this farm. Withdraw ${money(capital)} of ${FUND_ASSET[chain] ?? 'USDC'} from an exchange straight to ${chain}${alt !== null ? ` (one transaction on ${alt} costs about ${money((GAS[alt] ?? GAS_DEFAULT)[0])})` : ''} and keep ${money(Math.max(2, gas * 20))} of its gas coin for fees.`,
-    capital: 0, fees: r2(fund + gas), txs: 1, minutes: 15, span: 'day 0',
+    action: `Withdraw ${money(capital)} of ${FUND_ASSET[chain] ?? 'USDC'} from an exchange straight to ${chain}${alt !== null ? ` (one transaction on ${alt} costs about ${money((GAS[alt] ?? GAS_DEFAULT)[0])})` : ''} and keep ${money(Math.max(2, gas * 20))} of its gas coin for fees.`,
+    capital: 0, fees: r2(fund + gas), txs: 1, minutes: 15, span: 'day 0, 2-20 min to arrive',
   });
-  steps.push({ step: 'Enter', action: `${action}.`, capital, fees: r2(txs * gas), txs, minutes: 10 + txs * 5, span: 'day 0' });
+  steps.push({ step: 'Enter', action: `Send a $100 test first. ${action}.`, capital, fees: r2((txs + 1) * gas), txs: txs + 1, minutes: 15 + txs * 5, span: 'day 0' });
   steps.push({
     step: 'Repeat',
     action: `Once a week for ${weeks} weeks, ${WEEKLY_ACTION[familyOf(p.category)]}, so the address is active in every weekly snapshot: ${weeks * 2} transactions in all${weeklyFee > 0 ? `, plus about ${money(weeklyFee)} a week in trading fees` : ''}.`,
-    capital: 0, fees: r2(weeks * (2 * gas + weeklyFee)), txs: weeks * 2, minutes: weeks * 10, span: `${weeks} weeks`,
+    capital: 0, fees: r2(weeks * (2 * gas + weeklyFee)), txs: weeks * 2, minutes: weeks * WEEKLY_MIN.repeat, span: `weekly, ${weeks} weeks`,
   });
   if (p.chains.length >= 3) {
     const second = p.chains.find((c) => c !== chain && GAS[c] !== undefined && GAS[c][0] < 0.2);
@@ -375,40 +270,35 @@ export function buildPlan(p: SnapshotProtocol, age: number | null, lane: Lane): 
     }
   }
   steps.push({
-    step: 'Track',
-    action: `${p.name} records no token in the snapshot; watch its own site for a points page or token news. Track ${track} every week. Its TVL moved ${mom === null ? 'an unreported amount' : `${mom > 0 ? '+' : ''}${mom.toFixed(1)}%`} in the snapshot week; a fall of 25% or more in a week, or a paused withdrawal, is the signal to exit.`,
-    capital: 0, fees: 0, txs: 0, minutes: weeks * 5, span: 'weekly',
+    step: 'Watch',
+    action: `Each week check ${track}. Exit rule: withdraw if TVL prints below ${money(exitTvl)} (${exitPct.toFixed(1)}% in a week, a fall only 5% of snapshot protocols saw; this one moved ${mom === null ? 'an unreported amount' : `${mom > 0 ? '+' : ''}${mom.toFixed(1)}%`} in the snapshot week), if withdrawals pause, or if a token is announced with nothing for depositors.`,
+    capital: 0, fees: 0, txs: 0, minutes: weeks * WEEKLY_MIN.watch, span: 'weekly',
   });
   steps.push({
     step: 'Exit',
-    action: `${lane === 'related' ? 'A related token already trades, so a separate airdrop is less likely: keep this farm at the stated capital. ' : ''}Withdraw, then claim only through links on the app itself; never sign a "claim" from a direct message. Unwinding is ${txs} transactions plus the move back to an exchange.`,
+    action: `${lane === 'related' ? 'A related token already trades, so a separate airdrop is less likely. ' : ''}After week ${weeks}, or at the exit rule, withdraw and revoke the approvals; claim any drop only through links on the app itself. Unwinding is ${txs} transactions plus the move back to an exchange.`,
     capital: 0, fees: r2(txs * gas + fund), txs, minutes: 15, span: `after week ${weeks}`,
   });
+  steps.push({ step: 'Record', action: `Keep a ledger from the first transaction: date, transaction hash, asset, amount and dollar value of the deposit and of every top-up, claim and withdrawal. A claim may ask the wallet to prove its history, and a drop is taxable income in many places at its value on the day it arrives.`, capital: 0, fees: 0, txs: 0, minutes: 15 + weeks * WEEKLY_MIN.record, span: 'weekly, 2 min a line' });
   const fees = r2(steps.reduce((a, s) => a + s.fees, 0));
   const minutes = steps.reduce((a, s) => a + s.minutes, 0);
   const txTotal = steps.reduce((a, s) => a + s.txs, 0);
-  const extra = weeks * weeklyFee;
-  const per_chain = p.chains
-    .filter((c) => GAS[c] !== undefined)
-    .slice(0, 6)
-    .map((c) => ({ chain: c, gas: GAS[c]![0], total: r2(txTotal * GAS[c]![0] + 2 * GAS[c]![1] + extra) }));
-  return { chain, gas_per_tx: gas, capital, fees_total: fees, hands_on_minutes: minutes, weeks, txs: txTotal, per_chain, steps };
+  return {
+    chain, gas_per_tx: gas, capital, fees_total: fees, hands_on_minutes: minutes, weeks, txs: txTotal,
+    wk_fees: r2(2 * gas + weeklyFee), wk_min: WEEKLY_MIN.repeat + WEEKLY_MIN.watch + WEEKLY_MIN.record, exit_tvl: exitTvl, exit_pct: Math.round(exitPct * 100) / 100, steps,
+  };
 }
 
 /** One-line budget that opens the board's farm_steps. */
 export function budgetLine(p: Plan): string {
-  const dear = [...p.per_chain].sort((a, b) => b.total - a.total)[0];
-  const cmpTo = dear !== undefined && dear.chain !== p.chain && dear.total > p.fees_total * 1.5 ? ` The same plan on ${dear.chain} would burn about ${money(dear.total)} in gas and fees.` : '';
-  return `Budget: ${money(p.capital)} of capital for ${p.weeks} weeks on ${p.chain}, about ${money(p.fees_total)} of gas and fees in all (${p.txs} transactions at about ${money(p.gas_per_tx)} each), and ${(p.hands_on_minutes / 60).toFixed(1)} hours hands-on.${cmpTo}`;
+  return `Budget: ${money(p.capital)} deposit for ${p.weeks} weeks on ${p.chain}, about ${money(p.fees_total)} of gas and fees in all (${p.txs} transactions at about ${money(p.gas_per_tx)} each), and ${(p.hands_on_minutes / 60).toFixed(1)} hours hands-on across ${p.steps.length} steps.`;
 }
-
-const r2 = (n: number): number => Math.round(n * 100) / 100;
 
 /** The plan as the board's farm_steps strings: action, then cost and time, 20..600 characters. */
 export function stepStrings(plan: Plan): string[] {
-  return [budgetLine(plan)].concat(plan.steps.map((s) => {
-    const cost = `${s.capital > 0 ? `${money(s.capital)} capital + ` : ''}${s.fees > 0 ? `~${money(s.fees)} gas/fees` : 'no gas'}`;
-    let t = `${s.step}: ${s.action} Cost: ${cost}. Time: ${s.minutes} min hands-on, ${s.span}.`;
+  return [budgetLine(plan)].concat(plan.steps.map((s, i) => {
+    const cost = `${s.capital > 0 ? `${money(s.capital)} deposited + ` : ''}${s.fees > 0 ? `~${money(s.fees)} gas/fees` : '$0'}`;
+    let t = `${i + 1}. ${s.step}: ${s.action} Cost: ${cost}. Time: ${s.minutes} min hands-on, ${s.span}.`;
     if (t.length > 600) t = `${t.slice(0, 597)}...`;
     return t;
   }));
@@ -416,136 +306,34 @@ export function stepStrings(plan: Plan): string[] {
 
 // ------------------------------------------------------------------ the board
 
-export interface Econ {
-  opp: number;
-  cost: number;
-  hours: number;
-  farmers: number;
-  weight: number;
-  drop: number[];
-  ev: number;
-  net: number;
-  roi: number;
-  per_hour: number;
-  per_1k: number;
-  verdict: 'Farm' | 'Watch' | 'Skip';
-  why: string;
-}
+/** What RM.build returns for one ranked row (dashboard/model.js). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Row = any;
 
-export interface Row {
-  rank: number;
-  slug: string;
-  name: string;
-  category: string | null;
-  family: string;
-  chains: string[];
-  tvl_usd: number;
-  change_7d: number | null;
-  listed_at: string | null;
-  age_days: number | null;
-  lane: Lane;
-  watchlist: boolean;
-  related_token: string | null;
-  implied_value_usd: number;
-  implied_low_usd: number;
-  implied_high_usd: number;
-  log_multiple: number;
-  /** [base, size, reach, family, category, momentum, track, related] multipliers, applied to TVL in turn. */
-  factors: number[];
-  /** Dollar value after each factor; the last equals implied_value_usd. */
-  steps: number[];
-  odds: number;
-  expected_value_usd: number;
-  econ: Econ;
-  plan: Plan;
-}
-
-/** The verdict as one farm_steps string: the cost, the airdrop assumption, the payoff and the call. */
+/** The verdict as one farm_steps string: the drop, the odds, the fees, the T-bill and the call. */
 export function verdictLine(r: Row): string {
-  const e = r.econ;
+  const e = r.e;
   const m = (n: number): string => (n < 0 ? '-' : '') + (Math.abs(n) >= 1e6 ? `$${(Math.abs(n) / 1e6).toFixed(1)}M` : money(Math.abs(n)));
-  return `Verdict: ${e.verdict}, ${e.why}. Cost ${m(e.cost)} (${m(r.plan.fees_total)} gas and fees + ${m(e.opp)} of capital idle at ${Math.round(RM.A.opp_rate * 100)}%/yr for ${r.plan.weeks} weeks) and ${e.hours.toFixed(1)} h. ` +
-    `If a token comes, ${Math.round(RM.A.share[1] * 100)}% of ${m(r.implied_value_usd)} to the community, split half flat over ~${money(e.farmers).slice(1)} farmers and half pro rata, gives this wallet ~${m(e.drop[1])} (${m(e.drop[0])}-${m(e.drop[2])}); ` +
-    `at ${Math.round(r.odds * 100)}% peer odds that is ${m(e.ev)} expected, ${m(e.net)} net, ${m(e.per_hour)}/h.`;
+  return `Verdict: ${e.verdict}, ${e.why}. If a token comes and ${Math.round(e.share * 100)}% of the ${m(r.v)} implied value goes to depositors, a ${money(e.dep)} deposit's slice of ${m(r.tvl)} TVL is ${m(e.drop)}; ` +
+    `at ${Math.round(r.odds * 100)}% peer odds that is ${m(e.ev)} expected, minus ${m(e.fees)} gas and fees = ${m(e.net)} net for ${e.hours.toFixed(1)} h (${m(e.ph)}/h), against ${m(e.bill)} from the same money in a ${Math.round(RM.A.tbill * 100)}% T-bill for ${e.wk} weeks.`;
 }
 
-export interface Radar {
-  rows: Row[];
-  fit: ReturnType<typeof summary>;
-  peers: SnapshotProtocol[];
-  pop: SnapshotProtocol[];
-  candidates: { p: SnapshotProtocol; lane: Lane; related: string | null }[];
-  excluded: Universe['excluded'];
+/** The snapshot's 5th-percentile 7-day TVL change: the exit rule's threshold. */
+export function exitPctOf(s: Snapshot): number {
+  return RM.quantile(s.protocols.map((p) => p.change_7d).filter((c): c is number => c !== null), 0.05);
 }
 
-/** What the page prints and checks: fitted terms, priors, shrinkage, held-out scores, odds fit. */
-function summary(R: any) {
-  const hold = (h: any) => ({ n: h.n, folds: h.folds, mdae: h.mdae, base_mdae: h.base_mdae });
-  const groups = (E: any) => Object.fromEntries(Object.entries(E.groups).map(([k, g]: [string, any]) => [k, [g.n, r4(g.mean), r4(g.w), r4(g.u)]]));
-  return {
-    terms: R.terms,
-    beta: R.value.beta.map(r4),
-    se: R.value.se.map(r4),
-    data_beta: R.flat.beta.map(r4),
-    data_se: R.flat.se.map(r4),
-    prior: R.value.prior.map((p: number[]) => p.map(r4)),
-    elasticity: r4(R.value.e),
-    median_7d: r4(R.ctx.med),
-    track_odds: { at_0: r4(R.track.p0), at_3y: r4(R.track.p3) },
-    tau2: { family: r4(R.value.fam.tau2), category: r4(R.value.cat.tau2) },
-    sigma2: r4(R.value.cat.sigma2),
-    families: groups(R.value.fam),
-    categories: groups(R.value.cat),
-    kfold: hold(R.kfold),
-    loco: hold(R.loco),
-    compare: R.cmp,
-    band: R.band.map(r4),
-    odds: { lambda: R.odds.lambda, b: R.odds.b.map(r4), fams: R.odds.d.fams, cats: R.odds.d.cats, cv: R.odds_cv },
-    holdout: R.kfold.slug.map((s: string, i: number) => [s, r4(R.kfold.pred[i])]),
-  };
-}
-
-export function buildRadar(s: Snapshot): Radar {
-  const peers = peersOf(s);
-  const pop = populationOf(s);
-  const uni = universe(s);
-  const watch = new Set(s.watchlist);
-  const plans = uni.ranked.map(({ p, lane }) => buildPlan(p, ageDays(s.as_of, p.listed_at), lane));
-  const R = RM.build({
-    peers: peers.map((p) => modelInput(s, p)),
-    pop: pop.map((p) => ({ ...modelInput(s, p), tok: recordsToken(p) ? 1 : 0 })),
-    rows: uni.ranked.map(({ p, lane }, i) => ({ ...modelInput(s, p), lane, plan: plans[i] })),
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function buildRadar(s: Snapshot): any {
+  const L = RM.ledger(s.protocols, s.watchlist);
+  const exitPct = exitPctOf(s);
+  const plans: Record<string, Plan> = {};
+  s.protocols.forEach((p, i) => {
+    const g = L.group[i] as string;
+    if (RANKED.has(g)) plans[p.slug] = buildPlan(p, ageDays(s.as_of, p.listed_at), g as Lane, exitPct);
   });
-  const scored = uni.ranked.map((u, i) => ({ ...u, m: R.rows[i], plan: plans[i]! }));
-  scored.sort((a, b) => b.m.v - a.m.v || cmp(a.p.slug, b.p.slug));
-  const rows: Row[] = scored.map((x, i) => ({
-    rank: i + 1,
-    slug: x.p.slug,
-    name: x.p.name,
-    category: x.p.category,
-    family: familyOf(x.p.category),
-    chains: x.p.chains,
-    tvl_usd: x.p.tvl_usd,
-    change_7d: x.p.change_7d,
-    listed_at: x.p.listed_at,
-    age_days: ageDays(s.as_of, x.p.listed_at),
-    lane: x.lane,
-    watchlist: watch.has(x.p.slug),
-    related_token: x.related,
-    implied_value_usd: x.m.v,
-    implied_low_usd: x.m.lo,
-    implied_high_usd: x.m.hi,
-    log_multiple: r4(x.m.y),
-    factors: x.m.factors.map(r4),
-    steps: x.m.steps.map((v: number, k: number) => (k === 7 ? x.m.v : Math.round(v))),
-    odds: x.m.odds,
-    expected_value_usd: x.m.ev,
-    econ: x.m.econ,
-    plan: x.plan,
-  }));
-  return { rows, fit: summary(R), peers, pop, candidates: uni.ranked, excluded: uni.excluded };
+  return RM.build({ all: s.protocols, watch: s.watchlist, as_of: s.as_of, fam: FAMILY_OF, plans });
 }
-
 
 // ------------------------------------------------------------------ input and checks
 

@@ -4,9 +4,10 @@
 //
 // Runs main.ts twice (into <out>-a and <out>-b), requires byte-identical outputs, then checks the
 // seven gate rows on <out>-a plus this entry's own stricter targets (dashboard source under 60 KB, the
-// page's refit replayed in Node and equal to board.json, held-out scores beating their baselines, every
-// value term (size, reach, family, category, momentum, track) moving some row and none called dropped,
-// dollar steps that land on the implied value, 4-8 farm steps, screenshots under 350 KB). Exits 1 on any failure.
+// page's refit replayed in Node and equal to board.json, the ledger summing to the snapshot, the page's check
+// chips equal to board figures, held-out ladders beating their baselines, honest band coverage, every value term
+// moving some row and none called dropped, dollar steps that land on the implied value, 6-12 farm steps,
+// screenshots under 350 KB). Exits 1 on any failure.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, mkdirSync } from 'node:fs';
@@ -130,14 +131,14 @@ let rows = [];
     }
   }
   check('farm_steps', fs, fd || `${minS}-${maxS} steps a row, ${minL}-${maxL} chars a step`);
-  check('target: 4-8 farm steps', minS >= 4 && maxS <= 8, `${minS}-${maxS}`);
+  check('target: 6-12 farm steps, setup to records', minS >= 6 && maxS <= 12 && rows.every((r) => r.farm_steps.some((t) => /Setup:/.test(t)) && r.farm_steps.some((t) => /Record:/.test(t))), `${minS}-${maxS}`);
   const says = rows.flatMap((r) => r.farm_steps).filter((t) => /\bhas no token\b|\bhas none\b/i.test(t));
   check('target: says "records no token", never "has none"', says.length === 0, says[0] ?? 'ok');
 }
 
 // ------------------------------------------------------------ the page's own refit, replayed in Node
-// Loads data.js and dashboard/model.js in a sandbox exactly as index.html does, rebuilds the model inputs
-// the way app.js does, and requires the refit to equal board.json row for row.
+// Loads data.js and dashboard/model.js in a sandbox exactly as index.html does, rebuilds the inputs the way
+// app.js does, and requires the refit, the ledger and the page's check chips to equal board.json.
 {
   const ctx = { window: {}, Date, Math, isFinite };
   ctx.globalThis = ctx;
@@ -146,30 +147,57 @@ let rows = [];
   vm.runInContext(readFileSync(join(out, 'dashboard', 'model.js'), 'utf8'), ctx);
   const D = ctx.window.RADAR;
   const M = ctx.RadarModel;
+  const board = JSON.parse(boardText.toString('utf8'));
   const fam = {};
   for (const [f, cats] of Object.entries(D.families)) for (const c of cats) fam[c] = f;
-  const inp = (slug, cat, tvl, c7, listed, nch) => ({ slug, cat: cat || 'Uncategorised', fam: (cat && fam[cat]) || 'Other', tvl, c7, age: M.ageDays(D.as_of, listed), nch });
-  const R = M.build({
-    peers: D.peers.map((p) => ({ ...inp(p[0], p[2], p[4], p[6], p[7], p[8]), mcap: p[5] })),
-    pop: D.pop.map((p) => ({ ...inp(p[0], p[1], p[2], p[3], p[4], p[5]), tok: p[6] })),
-    rows: D.rows.map((r) => ({ ...inp(r.slug, r.cat, r.tvl, r.c7, r.listed, r.chains.length), lane: r.lane, plan: r.plan })),
-  });
+  const K10 = ['slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'mcap_usd', 'listed_at', 'gecko_id', 'symbol'];
+  const all = D.all.map((a) => Object.fromEntries(K10.map((k, i) => [k, a[i]])));
+  const same = all.length === snap.protocols.length && all.every((p, i) => K10.every((k) => JSON.stringify(p[k]) === JSON.stringify(snap.protocols[i][k])));
+  check('target: data.js carries the snapshot protocols as they are', same, `${all.length} of ${snap.protocols.length}`);
+  const plans = Object.fromEntries(D.rows.map((r) => [r.slug, r.plan]));
+  const R = M.build({ all, watch: D.watchlist, as_of: D.as_of, fam, plans });
   const byslug = new Map(rows.map((r) => [r.slug, r]));
-  const bad = D.rows.filter((r, i) => {
-    const m = R.rows[i];
-    const b = byslug.get(r.slug);
-    return !b || m.v !== b.implied_value_usd || m.lo !== b.implied_low_usd || m.hi !== b.implied_high_usd || m.odds !== b.peer_token_odds || m.ev !== b.expected_value_usd || m.econ.verdict !== b.verdict;
+  const bad = R.rows.filter((m) => {
+    const b = byslug.get(m.slug);
+    return !b || b.rank !== m.rank || m.v !== b.implied_value_usd || m.lo !== b.implied_p25_usd || m.hi !== b.implied_p75_usd || m.lo80 !== b.implied_p10_usd || m.hi80 !== b.implied_p90_usd ||
+      m.odds !== b.peer_token_odds || m.ev !== b.expected_value_usd || m.e.verdict !== b.verdict || m.e.net !== b.farm.net_usd;
   });
-  check('target: page refit equals board.json', bad.length === 0, bad.length ? `${bad.length} rows differ, first ${bad[0].slug}` : `${D.rows.length}/${D.rows.length} rows (value, band, odds, EV, verdict)`);
-  const kf = R.kfold;
-  const lc = R.loco;
-  check('target: value fit beats naive held-out twice', kf.mdae < kf.base_mdae && lc.mdae < lc.base_mdae, `5-fold ${kf.mdae} vs ${kf.base_mdae}; by category ${lc.mdae} vs ${lc.base_mdae}`);
-  check('target: odds beat the base rate held-out', R.odds_best.logloss < R.odds_best.base_logloss && R.odds_best.auc > 0.5, `AUC ${R.odds_best.auc}, log loss ${R.odds_best.logloss} vs ${R.odds_best.base_logloss}`);
-  const noVerdict = rows.filter((r) => !['Farm', 'Watch', 'Skip'].includes(r.verdict) || !r.farm_steps.some((t) => t.startsWith(`Verdict: ${r.verdict}`)) || !(r.farm.total_cost_usd > 0) || !(r.farm.hands_on_hours > 0));
-  check('target: every row has a costed verdict', noVerdict.length === 0, noVerdict.length ? `${noVerdict[0].slug}` : `${rows.length} rows with cost, hours and verdict`);
+  check('target: page refit equals board.json', bad.length === 0 && R.rows.length === rows.length, bad.length ? `${bad.length} rows differ, first ${bad[0].slug}` : `${R.rows.length}/${rows.length} rows (rank, value, P25-P75, P10-P90, odds, EV, verdict, net)`);
+
+  // the ledger: every snapshot protocol in exactly one group, the ranked groups are the board
+  const L = R.L;
+  const gsum = Object.values(L.count).reduce((a, n) => a + n, 0);
+  const ranked = new Set(snap.protocols.filter((p, i) => ['watchlist', 'early', 'related'].includes(L.group[i])).map((p) => p.slug));
+  const boardLedger = Object.fromEntries(board.ledger.groups.map((g) => [g.group, g.count]));
+  const ledgerOk = gsum === snap.protocols.length && L.group.length === snap.protocols.length && M.GROUPS.length === board.ledger.groups.length &&
+    M.GROUPS.every(([k]) => boardLedger[k] === L.count[k]) && ranked.size === rows.length && rows.every((r) => ranked.has(r.slug)) && L.count.watchlist === snap.watchlist.length;
+  check('target: ledger groups sum to the snapshot', ledgerOk, `${M.GROUPS.map(([k]) => `${k} ${L.count[k]}`).join(', ')} = ${gsum} of ${snap.protocols.length}`);
+
+  // the page's check chips, computed by model.js audit() exactly as app.js calls it, against board.json's own figures
+  const AU = M.audit(R, D.rows, D.watchlist);
+  const total = rows.reduce((a, r) => a + r.implied_value_usd, 0);
+  const chipsOk = AU.same === rows.length && AU.n === rows.length && AU.order && AU.total === total && AU.board_total === total && AU.watch === snap.watchlist.length &&
+    AU.watch_n === snap.watchlist.length && AU.ledger === snap.protocols.length && AU.protocols === snap.protocols.length && board.summary.total_implied_usd === total;
+  check('target: check-chip numbers equal board figures', chipsOk, `rows ${AU.same}/${AU.n}, total $${AU.total} vs board $${total}, watchlist ${AU.watch}/${AU.watch_n}, ledger ${AU.ledger}/${snap.protocols.length}`);
+
+  // out-of-sample evidence: the full model beats the flat multiple and the odds beat the base rate in both tests
+  const vl = R.vl, full = vl[vl.length - 1], ol = R.ol, of = ol[ol.length - 1];
+  check('target: value beats the flat multiple held-out twice', full.loo < 0.8 * vl[0].loo && full.wf < 0.8 * vl[0].wf, `leave-one-out x${full.loo} vs x${vl[0].loo}; walk-forward x${full.wf} vs x${vl[0].wf}`);
+  check('target: odds beat the base rate held-out twice', of.cv < ol[0].cv && of.wf < ol[0].wf, `Brier 5-fold ${of.cv} vs ${ol[0].cv}; walk-forward ${of.wf} vs ${ol[0].wf}`);
+  const cov = R.cover;
+  check('target: printed bands cover within 15 points of stated', [cov.loo, cov.wf].every((c) => Math.abs(c[0] - 0.5) <= 0.15 && Math.abs(c[1] - 0.8) <= 0.15),
+    `P25-P75 ${cov.loo[0]} / ${cov.wf[0]} (stated 0.5); P10-P90 ${cov.loo[1]} / ${cov.wf[1]} (stated 0.8)`);
+  const ev = board.evidence;
+  check('target: board.json evidence equals the refit', JSON.stringify(ev.value_ladder.map((v) => [v.loo_typical_miss, v.walk_forward_typical_miss])) === JSON.stringify(vl.map((v) => [v.loo, v.wf])) &&
+    JSON.stringify(ev.odds_ladder.map((o) => [o.brier_5fold, o.brier_walk_forward])) === JSON.stringify(ol.map((o) => [o.cv, o.wf])), `${vl.length} value rows, ${ol.length} odds rows`);
+
+  const noVerdict = rows.filter((r) => !['FARM', 'MARGINAL', 'SKIP'].includes(r.verdict) || !r.farm_steps.some((t) => t.startsWith(`Verdict: ${r.verdict}`)) || !(r.farm.gas_and_fees_usd > 0) || !(r.farm.hands_on_hours > 0) || !(r.farm.tbill_usd > 0));
+  check('target: every row has a costed verdict', noVerdict.length === 0, noVerdict.length ? `${noVerdict[0].slug}` : `${rows.length} rows with fees, hours, T-bill and verdict`);
+  const recheck = R.rows.filter((r) => { const e = r.e; return Math.abs(e.net - (r.v * e.share * e.dep / (r.tvl + e.dep) * r.odds - e.fees)) > 1e-3; });
+  check('target: net = value x share x deposit/(TVL+deposit) x odds - fees', recheck.length === 0, recheck.length ? recheck[0].slug : `${R.rows.length} rows`);
   // every value term moves some row's value, and nothing on the page or the board calls a term dropped
   const NAMES = ['base multiple', 'size', 'reach', 'family', 'category', 'momentum(7d)', 'track(days with no token)'];
-  const moved = NAMES.map((n, k) => R.rows.filter((r) => Math.abs(r.factors[k] - 1) >= 0.01).length);
+  const moved = NAMES.map((n, k) => R.rows.filter((r) => Math.abs(r.f[k] - 1) >= 0.01).length);
   const still = NAMES.filter((n, k) => moved[k] === 0);
   const dash = readdirSync(join(out, 'dashboard')).map((f) => readFileSync(join(out, 'dashboard', f), 'utf8')).join('\n');
   const dropped = /\bdropped\b/i.test(dash) || /\bdropped\b/i.test(boardText.toString('utf8'));
@@ -177,9 +205,6 @@ let rows = [];
     still.length ? `neutral on every row: ${still.join(', ')}` : dropped ? 'the word "dropped" appears' : NAMES.map((n, k) => `${n.split('(')[0]} ${moved[k]}`).join(', '));
   const walk = rows.filter((r) => !Array.isArray(r.value_steps) || r.value_steps.length !== 8 || r.value_steps[7].usd !== r.implied_value_usd);
   check('target: value_steps walk TVL to the implied value', walk.length === 0, walk.length ? `${walk[0].slug}` : `${rows.length} rows, 8 steps each, last = implied_value_usd`);
-  const v2 = R.cmp.find((c) => c.mode === 'v2');
-  check('target: v3 held-out well under naive, cost vs v2 shown', kf.mdae < 0.8 * kf.base_mdae && lc.mdae < 0.8 * lc.base_mdae,
-    `5-fold v3 ${kf.mdae} / v2 ${v2.kf} / naive ${kf.base_mdae}; by category v3 ${lc.mdae} / v2 ${v2.lo} / naive ${lc.base_mdae}`);
   const src = ['app.js', 'model.js'].map((f) => readFileSync(join(out, 'dashboard', f), 'utf8')).join('\n');
   const named = rows.filter((r) => r.name.length > 4 && src.includes(r.name));
   check('target: no protocol named in the page code', named.length === 0, named.length ? named.slice(0, 3).map((r) => r.name).join(', ') : 'none');
@@ -228,7 +253,8 @@ function imageSize(buf) {
   check('dossier_matches', want.equals(got) && got.length <= 1.5 * 1024 * 1024, `${got.length} bytes${want.equals(got) ? '' : ', differs from buildDossier'}`);
   const text = JSON.parse(got.toString('utf8'));
   const flat = JSON.stringify(text);
-  check('target: dossier shows every source file whole', !/lines? (are|is) not shown|left out/.test(flat), 'no cut line');
+  const cut = /\[Cut at \d+ bytes|lines not shown\.\]/.test(flat);
+  check('target: dossier shows every source file whole', !cut, cut ? 'the dossier text is cut' : `${Buffer.byteLength(text.text ?? '')} text bytes, no cut line`);
 }
 
 let failed = 0;
