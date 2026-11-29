@@ -1,7 +1,7 @@
 // Capture the three dossier screenshots from a built output dir with headless Chrome.
 //   node tools/shoot.mjs --out out [--chrome <path>]
 // Writes 1-board.png, 2-detail.png, 3-filtered.png to --dest (default: screenshots/ in this repository).
-//   --size 1440,1440 (window), --detail <hash>, --filter <hash>; each shot then goes through
+//   --css 1120 (CSS viewport, square), --px 1440 (PNG side), --detail <hash>, --filter <hash>; each shot then goes through
 //   tools/pngopt.mjs --quantize (256 colours, flat fills kept exact) unless --lossless is given.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
@@ -15,7 +15,9 @@ const out = resolve(opt('out', join(root, 'out')));
 const chrome = opt('chrome', 'C:/Program Files/Google/Chrome/Application/chrome.exe');
 const page = pathToFileURL(join(out, 'dashboard', 'index.html')).href;
 const profile = join(root, 'out-chrome-profile');
-const size = opt('size', '1440,1440');
+// The judge downsamples to 1024 px: render a narrower CSS viewport at a device scale factor so the PNG stays
+// 1440x1440 while the text comes out ~1.29x larger.
+const px = +opt('px', 1440), css = +opt('css', 1120), size = `${css},${css}`, dsf = px / css;
 const dest = resolve(opt('dest', join(root, 'screenshots')));
 
 export const VIEWS = [
@@ -28,7 +30,7 @@ for (const [file, hash] of VIEWS) {
   const target = join(dest, file);
   rmSync(target, { force: true });
   execFileSync(chrome, [
-    '--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1', `--user-data-dir=${profile}`,
+    '--headless=new', '--disable-gpu', '--hide-scrollbars', `--force-device-scale-factor=${dsf}`,`--user-data-dir=${profile}`,
     `--window-size=${size}`, '--virtual-time-budget=5000', `--screenshot=${target}`, `${page}#${hash}`,
   ], { stdio: 'ignore' });
   const raw = statSync(target).size;

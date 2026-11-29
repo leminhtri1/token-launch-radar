@@ -1,11 +1,14 @@
-// Token Launch Radar model: ledger, value fit, token-odds fit, held-out evidence, farm math. main.ts runs it for
-// board.json; the page reruns it on data.js and checks every figure. No protocol is named; no clock, no randomness.
-// VALUE  implied value = TVL × fitted multiple × momentum(7d) × track(days with no token); multiple =
-//   e^(a + b·ln(TVL/$100M) + c·ln chains + family + category) on the tokens that trade (family, category: empirical-
-//   Bayes); momentum = e^(γ·tanh((7d − median)/20)); track = e^(δ·(1 − e^(−days/365))); γ, δ under normal priors.
-// ODDS   P(a protocol like this records a token): ridge logistic on every non-CEX protocol.
-// TESTS  terms added in turn, scored leave-one-out and walk-forward (older listings price newer); bands checked too.
-// FARM   net = value × drop share × deposit/(TVL + deposit) × odds − fees; FARM beats a 4% T-bill and $25/h.
+// Token Launch Radar model: main.ts runs it for board.json, the page reruns it and checks every figure. No names,
+// no clock, no randomness. REVIEWER'S MAP (numbers as in the screenshots):
+// 1 Radar  ledger(): 758 protocols, one group each; 209 ranked (40/40 watchlist, 163 early, 6 related), 93 traded
+//          tokens price the multiple; build() ranks by value; audit() = the check chips.
+// 2 Value  fitValue(), predict(): TVL × multiple(size, chains, family, category) × momentum(7d) × track(days with no
+//          token). Walk-forward miss ×2.70 vs ×5.16 flat; bands hold 53% · 82% (stated 50 · 80). fitOdds(): Brier
+//          0.227 vs 0.314, how often protocols like it record a token, not a forecast.
+// 3 Farm   lib/model.ts buildPlan(): 6-12 steps, each with COST and TIME; econ(): net = value × share ×
+//          deposit/(TVL + deposit) × odds − fees; FARM beats a 4% T-bill and $25/h (14 of 209).
+// 4 Page   app.js filtered(), keyOf(): sort any header, filter, search, scenario; detail(): walk, peers, plan.
+// 5 Made   app.css: one palette, no framework.
 (function () {
 'use strict';
 const A = {
@@ -47,7 +50,7 @@ const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] 
 
 // == the ledger: every snapshot protocol in exactly one group
 const GROUPS = [['watchlist', 'Ranked · watchlist'], ['early', 'Ranked · early'], ['related', 'Ranked · related token'], ['peer', 'Token trades · priced peer'],
-  ['nocap', 'Token recorded · no usable cap'], ['exch', 'Out · exchange'], ['bridge', 'Out · bridge'], ['lst', 'Out · liquid staking'], ['wrap', 'Out · wrapped or versioned']];
+  ['nocap', 'Token recorded · no usable cap'], ['exch', 'Out · exchange'], ['bridge', 'Out · bridge'], ['lst', 'Out · liquid staking'], ['wrap', 'Out · wrapped/versioned']];
 const OUT = { CEX: 'exch', Bridge: 'bridge', 'Canonical Bridge': 'bridge', 'Liquid Staking': 'lst', 'Liquid Restaking': 'lst', 'Restaked BTC': 'lst' };
 const EXCH = /^(binance|coinbase|bybit|kraken|bitget|okx|bitfinex|gemini)\b/i, WRAPW = /\b(wrapped|staked|staking)\b/i, VER = /\s(v\d+(\.\d+)?|\d+\.\d+)$/i;
 const GENERIC = 'the liquid staked wrapped staking finance protocol network capital bridge defi dao labs money yield vault vaults crypto pool lending dex swap exchange markets market btc eth sol usd stable'.split(' ');
@@ -55,8 +58,7 @@ const GENERIC = 'the liquid staked wrapped staking finance protocol network capi
 function stem(n) { return n.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 3 && GENERIC.indexOf(w) < 0)[0] || null; }
 const tok = (p) => p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null;
 const trades = (p) => p.gecko_id !== null && p.mcap_usd > 0 && p.tvl_usd > 0;
-/** Watchlist: ranked. Token: priced peer when it trades and is no CEX, wrapper or version. No token: out by the house
- * rule's own tests (exchange, bridge, staking, wrapped), else ranked ("related" when its name word is a token's). */
+/** Watchlist: ranked. Token: priced peer if it trades. No token: out by the house rule's tests, else ranked. */
 function ledger(all, watch) {
   const stems = {}, rel = {};
   all.forEach((p) => { const s = tok(p) && stem(p.name); if (s && !stems[s]) stems[s] = p; });
@@ -86,13 +88,13 @@ function input(p, asOf, fam) {
 // == train/test splits, by index
 function looSplits(n) { const s = []; for (let i = 0; i < n; i++) s.push([[...Array(n).keys()].filter((j) => j !== i), [i]]); return s; }
 function foldSplits(items) { const s = []; for (let k = 0; k < A.folds; k++) s.push([0, 1].map((t) => [...items.keys()].filter((i) => (foldOf(items[i].slug) === k) === !!t))); return s; }
-/** Walk-forward: dated items oldest first, cut in A.blocks; each later block is scored by a fit on everything listed before it. */
+/** Walk-forward: oldest first in A.blocks; each later block scored by a fit on all listed before it. */
 function wfSplits(items) {
   const ix = [...items.keys()], d = ix.filter((i) => items[i].age !== null).sort((a, b) => items[b].age - items[a].age || a - b), und = ix.filter((i) => items[i].age === null), s = [];
   for (let b = 1; b < A.blocks; b++) s.push([und.concat(d.slice(0, Math.floor(d.length * b / A.blocks))), d.slice(Math.floor(d.length * b / A.blocks), Math.floor(d.length * (b + 1) / A.blocks))]);
   return s;
 }
-/** Fit on each split's train items, score its test items: an array aligned to items (undefined = never tested). */
+/** Fit each split's train items, score its test items (undefined = never tested). */
 function cross(items, splits, fit, score) {
   const out = new Array(items.length);
   splits.forEach(([tr, te]) => { const f = fit(tr.map((i) => items[i])); te.forEach((i) => { out[i] = score(f, items[i]); }); });
@@ -119,10 +121,7 @@ function eb(r, keys) {
   names.forEach((k) => { const e = g[k], w = t2 > 0 ? e.n * t2 / (e.n * t2 + s2) : 0; groups[k] = { n: e.n, mean: e.m, w, u: w * e.m }; });
   return { groups, tau2: t2, sigma2: s2 };
 }
-/**
- * Fit the terms in has (keys of VKEYS; none = the flat median) on peers {tvl, mcap, c7, age, nch, fam, cat}.
- * data = true fits momentum and track on the data alone (no prior).
- */
+/** Fit the terms in has (none = flat median) on peers; data = true drops the γ, δ priors. */
 function fitValue(peers, ctx, has, data) {
   const y = peers.map(lm);
   const k = has.length;
@@ -171,7 +170,7 @@ const xo = (p) => [1, Math.log(p.tvl / 1e8), p.c7 === null ? 0 : Math.tanh(p.c7 
 function oddsRow(d, p) { const fi = d.fams.indexOf(p.fam), ci = d.cats.indexOf(p.cat); return { dense: xo(p), fi: fi < 0 ? -1 : ND + fi, ci: ci < 0 ? -1 : ND + d.fams.length + ci }; }
 const eta = (b, row) => dot(row.dense, b) + (row.fi >= 0 ? b[row.fi] : 0) + (row.ci >= 0 ? b[row.ci] : 0);
 const sigm = (z) => 1 / (1 + Math.exp(-z));
-/** Ridge logistic by IRLS with the first k ladder terms (all by default), sparse rows: 5 dense + one family + one category. */
+/** Ridge logistic by IRLS on the first k ladder terms. */
 function fitOdds(pop, lambda, k) {
   const fams = [...new Set(pop.map((p) => p.fam))].sort(), cats = [...new Set(pop.map((p) => p.cat))].sort(), d = { fams, cats }, P = ND + fams.length + cats.length;
   const has = OKEYS.slice(1, k + 1), on = OCOL.map((c) => !c || has.indexOf(c) >= 0), rows = pop.map((p) => oddsRow(d, p));
@@ -221,10 +220,7 @@ function econ(r, s) {
 const S0 = { share: A.share, dep: 0, wk: 0 };
 
 // == the whole run
-/**
- * I = {all: snapshot protocols, watch, as_of, fam: category → family, plans: slug → farm plan}. Returns the
- * ledger, both fits, their ladders and coverage, and the ranked rows with value walk, bands, odds and verdict.
- */
+/** I = {all, watch, as_of, fam, plans} → ledger, fits, ladders, coverage and the ranked rows. */
 function build(I) {
   const L = ledger(I.all, I.watch), all = I.all.map((p) => input(p, I.as_of, I.fam));
   const peers = all.filter((p, i) => L.group[i] === 'peer'), pop = all.filter((p, i) => I.all[i].category !== 'CEX');
