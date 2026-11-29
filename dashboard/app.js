@@ -65,7 +65,7 @@ function kpis() {
 }
 function formula() {
   const b = V.beta, m = (k) => xf(Math.exp(k));
-  return '<div class="formula"><b>Implied value</b> = TVL × <em>multiple</em> <code>e^(' + b[0].toFixed(2) + ' ' + sg(b[1]) + '·ln(TVL/$100M) ' + sg(b[2]) + '·ln chains + fam + cat)</code> × <em>momentum(7d)</em> <code>e^(' + sg(b[3]) + '·tanh((7d−' + R.ctx.med.toFixed(1) + '%)/20))</code> × <em>track(no-token days)</em> <code>e^(' + sg(b[4]) + '·(1−e^(−d/365)))</code>' +
+  return '<div class="formula"><b>Implied value</b> = TVL × <span><em>multiple</em> <code>e^(' + b[0].toFixed(2) + ' ' + sg(b[1]) + '·ln(TVL/$100M) ' + sg(b[2]) + '·ln chains + fam + cat)</code></span> × <span><em>momentum(7d)</em> <code>e^(' + sg(b[3]) + '·tanh((7d−' + R.ctx.med.toFixed(1) + '%)/20))</code></span> × <span><em>track(no-token days)</em> <code>e^(' + sg(b[4]) + '·(1−e^(−d/365)))</code></span>' +
     '<p>In words: what traded tokens like it fetch per $ of TVL, ' + m(-b[3]) + '–' + m(b[3]) + ' for 7-day growth, up to ' + m(b[4]) + ' for a long run with no token.</p></div>';
 }
 function map() {

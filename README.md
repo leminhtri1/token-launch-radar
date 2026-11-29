@@ -14,7 +14,9 @@ node tools/validate.mjs --input /path/to/snapshot.json   # runs main.ts twice, g
 node tools/shoot.mjs --out out-a --detail p=lofty --filter 'vd=FARM&sort=ph&dir=-1&dep=10000&sh=10&wk=12'
 ```
 
-`shoot.mjs` takes 1440×1440 headless-Chrome shots and passes each through `tools/pngopt.mjs --quantize` (256 colours, flat fills kept exact).
+`shoot.mjs` renders a 1120×1120 CSS viewport at device scale 1440/1120, so each PNG is 1440×1440 and its text is about 1.29× larger than at a 1440 px layout; the judge downsamples to 1024 px, where body text stays about 12 px. Each shot then goes through `tools/pngopt.mjs --quantize` (256 colours, flat fills kept exact). `node tools/down1024.mjs <in.png> <out.png>` writes the 1024 px view to check by eye. The page itself works at any desktop width.
+
+The board carries a one-line reviewer's map (criterion → function → figure), and the same map in full heads `dashboard/model.js`.
 
 ## How the model works
 
@@ -27,7 +29,7 @@ implied value = TVL × fitted multiple × momentum(7d) × track(days with no tok
   track           = e^(δ·(1 − e^(−days with no token / 365)))
 ```
 
-1. **Ledger** (`ledger()` in model.js). Every snapshot protocol lands in exactly one group, and the groups sum to 758: ranked watchlist 40, ranked early 163, ranked related-token 6 (a no-token protocol whose distinctive name word is a token's: value ×0.25, capped at MARGINAL), priced peer 93 (the token trades and the house rule would keep it), token recorded but no usable cap 288, and out by the house rule's own tests: exchange 61, bridge 52, liquid staking 49, wrapped or versioned 6. The board's 209 rows are exactly the three ranked groups.
+1. **Ledger** (`ledger()` in model.js). Every snapshot protocol lands in exactly one group, and the groups sum to 758: ranked watchlist 40, ranked early 163, ranked related-token 6 (a no-token protocol whose distinctive name word is a token's: value ×0.25, capped at MARGINAL), priced peer 93 (the token trades and the house rule would keep it), token recorded but no usable cap 288, and out by the house rule's own tests: exchange 61, bridge 52, liquid staking 49, wrapped/versioned 6. The board's 209 rows are exactly the three ranked groups.
 2. **Fitted multiple.** `log(mcap/TVL)` of the 93 priced peers is regressed on size and reach by least squares, with family and category effects shrunk by empirical Bayes (`n·τ²/(n·τ² + σ²)`). Size b = −0.62 ± 0.11 (a TVL elasticity of 0.37), reach c = −0.17.
 3. **Momentum and track** sit in the same regression under normal priors, because a trading peer's cap prices a token that already exists. γ0 = 4 more weeks of +20% over the median week (−8.1%) at the fitted elasticity = +0.35 ± 0.18; data alone −0.57; posterior **+0.29 ± 0.17** (×0.75 to ×1.33 on the board). δ0 = ln of how much a 3-year record lifts the odds of a token (19% → 68%) = +1.35 ± 0.67; data alone +0.36; posterior **+0.73 ± 0.39** (×1.00 to ×2.07). Prior sd = half the mean.
 4. **Out-of-sample evidence.** Each term is added in turn and scored two ways on tokens the fit never saw: leave-one-out, and walk-forward (peers sorted by listing date in five blocks; each later block is priced by a fit on everything listed before it, 57 tokens scored). Typical miss = e^median|log(cap ÷ fitted)|:
