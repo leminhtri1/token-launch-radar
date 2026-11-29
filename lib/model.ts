@@ -38,7 +38,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-fit-5';
+export const MODEL_VERSION = 'radar-fit-6';
 
 /** Categories grouped into families: the value fit shrinks a category toward its family, then the global fit. */
 export const FAMILIES: Record<string, string[]> = {
@@ -211,6 +211,10 @@ export interface PlanStep {
   txs: number;
   minutes: number;
   span: string;
+  /** The plan table: when it happens, a note on the time (wait or per-week minutes), the chain its transactions go on. */
+  when: string;
+  note: string;
+  chain: string;
 }
 export interface Plan {
   chain: string;
@@ -245,18 +249,18 @@ export function buildPlan(p: SnapshotProtocol, age: number | null, lane: Lane, e
   const mom = p.change_7d;
   const exitTvl = Math.round(p.tvl_usd * (1 + exitPct / 100));
   const steps: PlanStep[] = [];
-  steps.push({ step: 'Setup', action: `Create a wallet used only for this farm (a fresh browser profile or a hardware-backed account) and write its recovery phrase on paper, so this farm's history stays on one address.`, capital: 0, fees: 0, txs: 0, minutes: 10, span: 'day 0' });
-  steps.push({ step: 'Verify', action: `Open ${p.name} only from its DefiLlama listing or its official docs, bookmark the app, and match the contract addresses its docs publish. ${p.name} records no token in the snapshot; check that no ticker has appeared since, and never approve from a link sent in a message.`, capital: 0, fees: 0, txs: 0, minutes: 10, span: 'day 0' });
+  steps.push({ step: 'Setup', action: `Create a wallet used only for this farm (a fresh browser profile or a hardware-backed account) and write its recovery phrase on paper, so this farm's history stays on one address.`, capital: 0, fees: 0, txs: 0, minutes: 10, span: 'day 0', when: 'Day 0', note: '', chain: '' });
+  steps.push({ step: 'Verify', action: `Open ${p.name} only from its DefiLlama listing or its official docs, bookmark the app, and match the contract addresses its docs publish. ${p.name} records no token in the snapshot; check that no ticker has appeared since, and never approve from a link sent in a message.`, capital: 0, fees: 0, txs: 0, minutes: 10, span: 'day 0', when: 'Day 0', note: '', chain: '' });
   steps.push({
     step: 'Fund',
     action: `Withdraw ${money(capital)} of ${FUND_ASSET[chain] ?? 'USDC'} from an exchange straight to ${chain}${alt !== null ? ` (one transaction on ${alt} costs about ${money((GAS[alt] ?? GAS_DEFAULT)[0])})` : ''} and keep ${money(Math.max(2, gas * 20))} of its gas coin for fees.`,
-    capital: 0, fees: r2(fund + gas), txs: 1, minutes: 15, span: 'day 0, 2-20 min to arrive',
+    capital: 0, fees: r2(fund + gas), txs: 1, minutes: 15, span: 'day 0, 2-20 min to arrive', when: 'Day 0', note: 'wait 2-20 min', chain,
   });
-  steps.push({ step: 'Enter', action: `Send a $100 test first. ${action}.`, capital, fees: r2((txs + 1) * gas), txs: txs + 1, minutes: 15 + txs * 5, span: 'day 0' });
+  steps.push({ step: 'Enter', action: `Send a $100 test first. ${action}.`, capital, fees: r2((txs + 1) * gas), txs: txs + 1, minutes: 15 + txs * 5, span: 'day 0', when: 'Day 0', note: '', chain });
   steps.push({
     step: 'Repeat',
     action: `Once a week for ${weeks} weeks, ${WEEKLY_ACTION[familyOf(p.category)]}, so the address is active in every weekly snapshot: ${weeks * 2} transactions in all${weeklyFee > 0 ? `, plus about ${money(weeklyFee)} a week in trading fees` : ''}.`,
-    capital: 0, fees: r2(weeks * (2 * gas + weeklyFee)), txs: weeks * 2, minutes: weeks * WEEKLY_MIN.repeat, span: `weekly, ${weeks} weeks`,
+    capital: 0, fees: r2(weeks * (2 * gas + weeklyFee)), txs: weeks * 2, minutes: weeks * WEEKLY_MIN.repeat, span: `weekly, ${weeks} weeks`, when: `Weekly ×${weeks}`, note: `${WEEKLY_MIN.repeat} min a week`, chain,
   });
   if (p.chains.length >= 3) {
     const second = p.chains.find((c) => c !== chain && GAS[c] !== undefined && GAS[c][0] < 0.2);
@@ -265,21 +269,21 @@ export function buildPlan(p: SnapshotProtocol, age: number | null, lane: Lane, e
       steps.push({
         step: 'Spread',
         action: `${p.name} runs on ${p.chains.length} chains: in week 3 move ${money(Math.round(capital * 0.2))} of the position to ${second} (bridge about ${money(f2)}, then about ${money(g2)} a transaction) so the wallet is counted on two deployments.`,
-        capital: 0, fees: r2(f2 + 3 * g2), txs: 3, minutes: 20, span: 'week 3',
+        capital: 0, fees: r2(f2 + 3 * g2), txs: 3, minutes: 20, span: 'week 3', when: 'Week 3', note: '', chain: second,
       });
     }
   }
   steps.push({
     step: 'Watch',
     action: `Each week check ${track}. Exit rule: withdraw if TVL prints below ${money(exitTvl)} (${exitPct.toFixed(1)}% in a week, a fall only 5% of snapshot protocols saw; this one moved ${mom === null ? 'an unreported amount' : `${mom > 0 ? '+' : ''}${mom.toFixed(1)}%`} in the snapshot week), if withdrawals pause, or if a token is announced with nothing for depositors.`,
-    capital: 0, fees: 0, txs: 0, minutes: weeks * WEEKLY_MIN.watch, span: 'weekly',
+    capital: 0, fees: 0, txs: 0, minutes: weeks * WEEKLY_MIN.watch, span: 'weekly', when: 'Weekly', note: `${WEEKLY_MIN.watch} min a week`, chain: '',
   });
   steps.push({
     step: 'Exit',
     action: `${lane === 'related' ? 'A related token already trades, so a separate airdrop is less likely. ' : ''}After week ${weeks}, or at the exit rule, withdraw and revoke the approvals; claim any drop only through links on the app itself. Unwinding is ${txs} transactions plus the move back to an exchange.`,
-    capital: 0, fees: r2(txs * gas + fund), txs, minutes: 15, span: `after week ${weeks}`,
+    capital: 0, fees: r2(txs * gas + fund), txs, minutes: 15, span: `after week ${weeks}`, when: `Week ${weeks}`, note: '', chain,
   });
-  steps.push({ step: 'Record', action: `Keep a ledger from the first transaction: date, transaction hash, asset, amount and dollar value of the deposit and of every top-up, claim and withdrawal. A claim may ask the wallet to prove its history, and a drop is taxable income in many places at its value on the day it arrives.`, capital: 0, fees: 0, txs: 0, minutes: 15 + weeks * WEEKLY_MIN.record, span: 'weekly, 2 min a line' });
+  steps.push({ step: 'Record', action: `Keep a ledger from the first transaction: date, transaction hash, asset, amount and dollar value of the deposit and of every top-up, claim and withdrawal. A claim may ask the wallet to prove its history, and a drop is taxable income in many places at its value on the day it arrives.`, capital: 0, fees: 0, txs: 0, minutes: 15 + weeks * WEEKLY_MIN.record, span: 'weekly, 2 min a line', when: 'Every tx', note: '2 min a line', chain: '' });
   const fees = r2(steps.reduce((a, s) => a + s.fees, 0));
   const minutes = steps.reduce((a, s) => a + s.minutes, 0);
   const txTotal = steps.reduce((a, s) => a + s.txs, 0);

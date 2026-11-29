@@ -7,7 +7,7 @@
 //   dashboard/    copied from this repository
 //   screenshots/  copied from this repository
 //   dossier.json  buildDossier(out, {text_max_bytes: 65536})    written last, from the files above
-// Output is a pure function of the snapshot bytes: no clock, no randomness, so two runs write identical bytes.
+// Output is a pure function of the snapshot bytes: no clock, and the bootstrap's PRNG has a fixed seed, so two runs write identical bytes.
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../kit/input/snapshot.json
 
@@ -52,6 +52,8 @@ const r4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 const FACTOR_NAMES = ['base multiple', 'size (ln TVL)', 'reach (ln chains)', 'family effect', 'category effect', 'momentum (7d)', 'track (days with no token)', 'related-token haircut'];
 const boardRow = (r: Row) => ({
   rank: r.rank,
+  rank_p10: r.rr[0],
+  rank_p90: r.rr[1],
   slug: r.slug,
   name: r.name,
   implied_value_usd: r.v,
@@ -105,8 +107,9 @@ const summary = {
 };
 const ledger = { protocols: R.L.total, groups: RM.GROUPS.map(([k, label]: string[]) => ({ group: k, label, count: R.L.count[k] })) };
 const evidence = {
-  value_ladder: R.vl.map((v: Row, k: number) => ({ term: v.term, loo_typical_miss: v.loo, walk_forward_typical_miss: v.wf, carried_by: k < 5 ? 'data' : 'stated prior + data' })),
-  odds_ladder: R.ol.map((o: Row) => ({ term: o.term, brier_5fold: o.cv, brier_walk_forward: o.wf, called_right_5fold: o.cv_right, called_right_walk_forward: o.wf_right })),
+  value_ladder: R.vl.map((v: Row, k: number) => ({ term: v.term, loo_typical_miss: v.loo, walk_forward_typical_miss: v.wf, carried_by: v.key === 'noise' ? 'control: a hash of the slug' : k < 5 ? 'data' : 'stated prior + data', ...(v.key === 'noise' ? { kept: v.earns } : {}) })),
+  odds_ladder: R.ol.map((o: Row) => ({ term: o.term, brier_5fold: o.cv, brier_walk_forward: o.wf, called_right_5fold: o.cv_right, called_right_walk_forward: o.wf_right, kept: o.kept })),
+  rank_range: { refits: RM.A.boots, resample: 'the priced peers, with replacement, seeded PRNG', quantiles: [0.1, 0.9] },
   band_coverage: { stated: [0.5, 0.8], loo: R.cover.loo.slice(0, 2), walk_forward: R.cover.wf.slice(0, 2), within_3x: { loo: R.cover.loo[2], walk_forward: R.cover.wf[2] } },
   band_log: R.band.map(r4),
 };
@@ -116,6 +119,8 @@ const modelNote = {
   code: 'dashboard/model.js (the page runs the same file and checks every value against this board)',
   value: 'implied value = TVL x fitted multiple x momentum(7d) x track(days with no token); multiple = exp(a + b ln(TVL/$100M) + c ln chains + family + category), fitted on the snapshot protocols whose token trades; momentum = exp(g tanh((change_7d - median)/20)); track = exp(d (1 - e^(-days/365))); g, d under normal priors (g0 = 4 weeks of +20% at the fitted TVL elasticity, d0 = ln odds lift of a 3-year record), sd = half the prior mean',
   odds: 'peer_token_odds = ridge logistic, on every non-CEX snapshot protocol, of whether it records a token',
+  control: 'both ladders end with a noise column (a hash of each slug) added to the full model; a term is kept only when both held-out scores fall, and noise is not kept',
+  rank_range: 'rank_p10..rank_p90 = the 10th and 90th percentile of each row\'s rank over 200 refits of the value model on seeded bootstrap resamples of the priced peers',
   verdict: 'net = implied value x drop share x deposit/(TVL + deposit) x odds - gas and fees; FARM when net beats a 4% T-bill on the deposit over the weeks and pays >= $25 per hands-on hour; MARGINAL when net > 0; SKIP otherwise; related-token rows capped at MARGINAL',
   fit: { terms: RM.TERMS, beta: fit.beta.map(r4), se: fit.se.map(r4), data_beta: R.data.beta.map(r4), prior: fit.prior.map((p: number[]) => p.map(r4)), elasticity: r4(fit.e), median_7d: r4(R.ctx.med), odds_lambda: R.best.lambda },
   as_of: snapshot.as_of,
@@ -130,6 +135,8 @@ writeFileSync(join(out, 'board.json'), `${JSON.stringify({ model: modelNote, sum
 // ranked row's plan, and the board's own figures to check the refit against.
 
 const usedChains = [...new Set(R.rows.flatMap((r: Row) => r.chains as string[]))].filter((c) => GAS[c as string] !== undefined).sort() as string[];
+// data.js carries every snapshot protocol as it is, one array per protocol in the order of cols
+const COLS = ['slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'mcap_usd', 'listed_at', 'gecko_id', 'symbol'] as const;
 const data = {
   as_of: snapshot.as_of,
   source: snapshot.source,
@@ -139,8 +146,9 @@ const data = {
   families: FAMILIES,
   gas: Object.fromEntries(usedChains.map((c) => [c, GAS[c]])),
   gas_default: GAS_DEFAULT,
-  all: snapshot.protocols.map((p) => [p.slug, p.name, p.category, p.chains, p.tvl_usd, p.change_7d, p.mcap_usd, p.listed_at, p.gecko_id, p.symbol]),
-  rows: R.rows.map((r: Row) => ({ slug: r.slug, rank: r.rank, v: r.v, lo: r.lo, hi: r.hi, lo80: r.lo80, hi80: r.hi80, odds: r.odds, vd: r.e.verdict, plan: r.plan })),
+  cols: COLS,
+  all: snapshot.protocols.map((p) => COLS.map((k) => p[k])),
+  rows: R.rows.map((r: Row) => ({ slug: r.slug, rank: r.rank, rr: r.rr, v: r.v, lo: r.lo, hi: r.hi, lo80: r.lo80, hi80: r.hi80, odds: r.odds, vd: r.e.verdict, plan: r.plan })),
 };
 writeFileSync(join(out, 'data.js'), `window.RADAR=${JSON.stringify(data)};\n`);
 

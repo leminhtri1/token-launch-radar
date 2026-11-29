@@ -5,7 +5,8 @@
 // Runs main.ts twice (into <out>-a and <out>-b), requires byte-identical outputs, then checks the
 // seven gate rows on <out>-a plus this entry's own stricter targets (dashboard source under 60 KB, the
 // page's refit replayed in Node and equal to board.json, the ledger summing to the snapshot, the page's check
-// chips equal to board figures, held-out ladders beating their baselines, honest band coverage, every value term
+// chips equal to board figures, held-out ladders beating their baselines, a noise control both ladders reject, rank
+// ranges from the seeded refits, panel function tags that name real functions, honest band coverage, every value term
 // moving some row and none called dropped, dollar steps that land on the implied value, 6-12 farm steps,
 // screenshots under 350 KB). Exits 1 on any failure.
 
@@ -181,9 +182,25 @@ let rows = [];
   check('target: check-chip numbers equal board figures', chipsOk, `rows ${AU.same}/${AU.n}, total $${AU.total} vs board $${total}, watchlist ${AU.watch}/${AU.watch_n}, ledger ${AU.ledger}/${snap.protocols.length}`);
 
   // out-of-sample evidence: the full model beats the flat multiple and the odds beat the base rate in both tests
-  const vl = R.vl, full = vl[vl.length - 1], ol = R.ol, of = ol[ol.length - 1];
+  // the last row of each ladder is the noise control; the full model is the row before it
+  const vl = R.vl, full = vl[vl.length - 2], vn = vl[vl.length - 1], ol = R.ol, of = ol[ol.length - 2], on = ol[ol.length - 1];
   check('target: value beats the flat multiple held-out twice', full.loo < 0.8 * vl[0].loo && full.wf < 0.8 * vl[0].wf, `leave-one-out x${full.loo} vs x${vl[0].loo}; walk-forward x${full.wf} vs x${vl[0].wf}`);
   check('target: odds beat the base rate held-out twice', of.cv < ol[0].cv && of.wf < ol[0].wf, `Brier 5-fold ${of.cv} vs ${ol[0].cv}; walk-forward ${of.wf} vs ${ol[0].wf}`);
+  // noise control: a slug-hash column added on top of the full model, scored by both tests, must not be kept
+  const nterm = '+ control: noise (must fail)', evn = board.evidence.value_ladder.at(-1), evo = board.evidence.odds_ladder.at(-1);
+  const keptV = vn.loo < full.loo && vn.wf < full.wf, keptO = on.cv < of.cv && on.wf < of.wf;
+  const hashed = snap.protocols.slice(0, 50).map((p) => M.noise(p)), spread = Math.max(...hashed) - Math.min(...hashed);
+  check('target: noise control is scored and not kept', vn.term === nterm && on.term === nterm && vn.key === 'noise' && !keptV && !keptO && vn.earns === false && on.kept === false &&
+    evn.term === nterm && evn.kept === false && evo.term === nterm && evo.kept === false && spread > 1 && M.noise(snap.protocols[0]) === M.noise({ ...snap.protocols[0] }),
+    `value x${vn.loo} / x${vn.wf} vs full x${full.loo} / x${full.wf}; odds ${on.cv} / ${on.wf} vs ${of.cv} / ${of.wf}`);
+  // rank range: P10-P90 of each row's rank over the seeded bootstrap refits, equal in board.json and the page refit
+  const N = rows.length, rrBad = R.rows.filter((m) => {
+    const b = byslug.get(m.slug);
+    return !b || !Array.isArray(m.rr) || b.rank_p10 !== m.rr[0] || b.rank_p90 !== m.rr[1] || !Number.isInteger(b.rank_p10) || !Number.isInteger(b.rank_p90) || b.rank_p10 < 1 || b.rank_p90 > N || b.rank_p10 > b.rank_p90;
+  });
+  const inside = rows.filter((r) => r.rank >= r.rank_p10 && r.rank <= r.rank_p90).length, widths = rows.map((r) => r.rank_p90 - r.rank_p10).sort((a, b) => a - b);
+  check('target: rank ranges from the seeded refits', rrBad.length === 0 && board.evidence.rank_range.refits === M.A.boots && M.A.boots >= 100 && inside >= 0.9 * N && widths.at(-1) > 0,
+    rrBad.length ? `${rrBad[0].slug} differs` : `${M.A.boots} refits; ${inside}/${N} ranks inside their P10-P90; width min ${widths[0]}, median ${widths[N >> 1]}, max ${widths.at(-1)}`);
   const cov = R.cover;
   check('target: printed bands cover within 15 points of stated', [cov.loo, cov.wf].every((c) => Math.abs(c[0] - 0.5) <= 0.15 && Math.abs(c[1] - 0.8) <= 0.15),
     `P25-P75 ${cov.loo[0]} / ${cov.wf[0]} (stated 0.5); P10-P90 ${cov.loo[1]} / ${cov.wf[1]} (stated 0.8)`);
@@ -208,6 +225,11 @@ let rows = [];
   const src = ['app.js', 'model.js'].map((f) => readFileSync(join(out, 'dashboard', f), 'utf8')).join('\n');
   const named = rows.filter((r) => r.name.length > 4 && src.includes(r.name));
   check('target: no protocol named in the page code', named.length === 0, named.length ? named.slice(0, 3).map((r) => r.name).join(', ') : 'none');
+  // function tags: every fn('x') chip on a panel names a function defined in the page code or lib/model.ts
+  const lib = readFileSync(join(root, 'lib', 'model.ts'), 'utf8'), defs = src + '\n' + lib;
+  const tags = [...new Set([...src.matchAll(/\bfn\('(\w+)'\)/g)].map((m) => m[1]))];
+  const undef = tags.filter((n) => !new RegExp(`(function\\s+${n}\\s*\\(|\\b(const|let)\\s+${n}\\s*=)`).test(defs));
+  check('target: function tags name real functions', tags.length >= 10 && undef.length === 0, undef.length ? `not defined: ${undef.join(', ')}` : `${tags.length} tags: ${tags.join(', ')}`);
 }
 
 // ------------------------------------------------------------ screenshots
